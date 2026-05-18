@@ -1,0 +1,16 @@
+.venv/
+**/__pycache__/
+*.pyc
+*.pyo
+.git/
+.gitignore
+
+# training artifacts — provided at runtime via volume mounts
+model/ppo_best/
+model/ppo_checkpoints/
+model/ppo_policy.zip
+model/policy.pt
+
+*.pdf
+README.md
+TODO

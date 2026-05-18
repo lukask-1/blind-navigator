@@ -1,0 +1,53 @@
+services:
+
+  # ── PPO Reinforcement Learning ────────────────────────────────────────────
+  train-ppo:
+    build: .
+    command: python -m model.train_rl
+    volumes:
+      - ./model:/app/model     # writes model/ppo_best/, model/ppo_checkpoints/
+      - ./data:/app/data       # shared map config (obstacles, spawn)
+    shm_size: 256m             # 10 parallel envs exhaust the default 64 MB /dev/shm
+
+    # Uncomment for NVIDIA GPU support (Linux only):
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: 1
+    #           capabilities: [gpu]
+
+  # ── Fahren / Inference ────────────────────────────────────────────────────
+  # Open http://localhost:8000 in your browser after starting this service.
+  drive-ppo:
+    build: .
+    command: python main.py --agent ppo
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./model:/app/model
+      - ./data:/app/data
+
+  
+  # ── Manual control ───────────────────────────────────────────────────────
+  # Open http://localhost:8000 in your browser after starting this service.
+  drive:
+    build: .
+    command: python main.py
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./model:/app/model
+      - ./data:/app/data
+
+  # ── TensorBoard ───────────────────────────────────────────────────────────
+  # Open http://localhost:6006 in your browser after starting this service.
+  tensorboard:
+    build: .
+    command: tensorboard --logdir /app/model/tensorboard_logs --host 0.0.0.0 --port 6006
+    ports:
+      - "6006:6006"
+    volumes:
+      - ./model:/app/model
+

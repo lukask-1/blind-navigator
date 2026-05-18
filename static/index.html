@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Robot Sim</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      background: #111;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      font-family: monospace;
+      color: #888;
+    }
+    #canvas { display: block; image-rendering: pixelated; }
+    #status { margin-top: 10px; font-size: 12px; letter-spacing: 0.05em; }
+  </style>
+</head>
+<body>
+  <canvas id="canvas" width="900" height="700"></canvas>
+  <div id="status">Connecting…</div>
+
+  <script>
+    const canvas = document.getElementById('canvas');
+    const ctx    = canvas.getContext('2d');
+    const status = document.getElementById('status');
+
+    // ── Keyboard state ────────────────────────────────────────────────
+    const KEYS = new Set(['w','a','s','d','ArrowUp','ArrowLeft','ArrowDown','ArrowRight']);
+    const held = {};
+
+    document.addEventListener('keydown', e => {
+      if (KEYS.has(e.key)) { held[e.key] = true; e.preventDefault(); }
+      if (e.key === 'r' || e.key === 'R') sendMsg({ type: 'reset' });
+      if (e.key === 'e' || e.key === 'E') location.href = '/editor';
+    });
+    document.addEventListener('keyup', e => {
+      if (KEYS.has(e.key)) { held[e.key] = false; }
+    });
+
+    function getAction() {
+      const fwd = (held['w'] || held['ArrowUp']    ? 1 : 0)
+                - (held['s'] || held['ArrowDown']  ? 1 : 0);
+      const trn = (held['d'] || held['ArrowRight'] ? 1 : 0)
+                - (held['a'] || held['ArrowLeft']  ? 1 : 0);
+      return { forward: fwd, turn: trn };
+    }
+
+    // ── WebSocket ─────────────────────────────────────────────────────
+    let ws;
+    let inputInterval;
+
+    function sendMsg(obj) {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(obj));
+      }
+    }
+
+    function connect() {
+      ws = new WebSocket(`ws://${location.host}/ws`);
+
+      let modeShown = false;
+      ws.onopen = () => {
+        status.textContent = 'Connected';
+        inputInterval = setInterval(() => sendMsg(getAction()), 1000 / 60);
+      };
+
+      ws.onmessage = e => {
+        const s = JSON.parse(e.data);
+        if (!modeShown) {
+          const ppo = s.hud && s.hud.overlay && s.hud.overlay.includes('PPO');
+          status.textContent = ppo
+            ? 'Connected — PPO agent is driving'
+            : 'Connected — WASD / Arrow keys to drive, R to reset';
+          modeShown = true;
+        }
+        draw(s);
+      };
+
+      ws.onclose = () => {
+        clearInterval(inputInterval);
+        status.textContent = 'Disconnected — reconnecting…';
+        setTimeout(connect, 1500);
+      };
+
+      ws.onerror = () => {
+        status.textContent = 'Connection error';
+      };
+    }
+
+    // ── Rendering ─────────────────────────────────────────────────────
+    function draw(s) {
+      const W  = s.world.width;
+      const H  = s.world.height;
+      const WT = s.world.wall_thickness;
+
+      // Resize canvas only if world size changed
+      if (canvas.width !== W || canvas.height !== H) {
+        canvas.width  = W;
+        canvas.height = H;
+      }
+
+      // Background
+      ctx.fillStyle = '#1e1e1e';
+      ctx.fillRect(0, 0, W, H);
+
+      // Obstacles
+      for (const obs of s.world.obstacles) {
+        const [r, g, b] = obs.color;
+        ctx.fillStyle = `rgb(${r},${g},${b})`;
+        drawPoly(obs.verts);
+        ctx.fill();
+      }
+
+      // Walls (border rect)
+      ctx.strokeStyle = '#505050';
+      ctx.lineWidth   = WT;
+      ctx.strokeRect(WT / 2, WT / 2, W - WT, H - WT);
+
+      // LiDAR — miss rays first (dark, behind hits)
+      ctx.lineWidth = 1;
+      for (const ray of s.lidar.rays) {
+        if (!ray.hit) {
+          ctx.strokeStyle = 'rgba(40,40,40,1)';
+          drawLine(ray.ox, ray.oy, ray.hx, ray.hy);
+        }
+      }
+
+      // LiDAR — hit rays + dots
+      for (const ray of s.lidar.rays) {
+        if (ray.hit) {
+          ctx.strokeStyle = 'rgba(0,255,120,0.35)';
+          ctx.lineWidth   = 1;
+          drawLine(ray.ox, ray.oy, ray.hx, ray.hy);
+          ctx.fillStyle = 'rgb(0,255,120)';
+          drawDot(ray.hx, ray.hy, 2);
+        }
+      }
+
+      // LiDAR dome (sensor body at robot center)
+      ctx.fillStyle   = '#b4b4b4';
+      ctx.strokeStyle = '#1e1e1e';
+      ctx.lineWidth   = 1;
+      drawDot(s.lidar.ox, s.lidar.oy, 5, true);
+
+      // Laser beam
+      const us = s.laser;
+      if (us.hit) {
+        ctx.strokeStyle = 'rgba(255,220,50,0.8)';
+        ctx.lineWidth   = 1;
+        drawLine(us.ox, us.oy, us.hit[0], us.hit[1]);
+        ctx.fillStyle = '#ffdc32';
+        drawDot(us.hit[0], us.hit[1], 5);
+      } else {
+        ctx.strokeStyle = 'rgba(80,80,80,1)';
+        ctx.lineWidth   = 1;
+        drawLine(us.ox, us.oy, us.far_x, us.far_y);
+      }
+
+      // Coins
+      for (const coin of (s.world.coins || [])) {
+        if (coin.collected) continue;
+        ctx.beginPath();
+        ctx.arc(coin.x, coin.y, 10, 0, Math.PI * 2);
+        ctx.fillStyle = '#FFD700';
+        ctx.fill();
+        ctx.strokeStyle = '#FFA500';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        // star marker
+        ctx.fillStyle = '#FFA500';
+        ctx.font = 'bold 10px monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('$', coin.x, coin.y);
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'alphabetic';
+      }
+
+      // Robot body
+      const r = s.robot;
+      ctx.fillStyle   = 'rgb(30,144,255)';
+      ctx.strokeStyle = 'white';
+      ctx.lineWidth   = 2;
+      drawPoly(r.body_pts);
+      ctx.fill();
+      ctx.stroke();
+
+      // Robot nose
+      ctx.fillStyle = 'rgb(255,80,0)';
+      drawPoly(r.nose_pts);
+      ctx.fill();
+
+      // HUD
+      drawHUD(s.hud, W);
+    }
+
+    function drawHUD(hud, W) {
+      const laser = hud.laser_distance !== null
+                    ? hud.laser_distance.toFixed(1)
+                    : ' --- ';
+      const sign = hud.angular_velocity >= 0 ? '+' : '';
+      const coinsText = hud.coins_total !== undefined
+                    ? `   coins: ${hud.coins_collected}/${hud.coins_total}`
+                    : '';
+      const main = `speed: ${hud.speed.toFixed(1)} px/s   `
+                 + `ω: ${sign}${hud.angular_velocity.toFixed(2)} rad/s   `
+                 + `Laser: ${laser} px`
+                 + coinsText;
+
+      ctx.font = '14px monospace';
+      const tw = ctx.measureText(main).width;
+
+      ctx.fillStyle = 'rgba(0,0,0,0.55)';
+      ctx.fillRect(8, 6, tw + 8, 22);
+      ctx.fillStyle = '#c8c8c8';
+      ctx.fillText(main, 12, 22);
+
+      if (hud.overlay) {
+        const ow = ctx.measureText(hud.overlay).width;
+        ctx.fillStyle = 'rgba(0,0,0,0.55)';
+        ctx.fillRect(W - ow - 20, 6, ow + 8, 22);
+        ctx.fillStyle = '#ff5050';
+        ctx.fillText(hud.overlay, W - ow - 16, 22);
+      }
+    }
+
+    // ── Canvas helpers ────────────────────────────────────────────────
+    function drawPoly(pts) {
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0], pts[0][1]);
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+      ctx.closePath();
+    }
+
+    function drawLine(x1, y1, x2, y2) {
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+    }
+
+    function drawDot(x, y, r, stroke = false) {
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+      if (stroke) ctx.stroke();
+    }
+
+    // ── Boot ──────────────────────────────────────────────────────────
+    connect();
+  </script>
+</body>
+</html>

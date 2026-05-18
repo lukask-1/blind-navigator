@@ -1,0 +1,4 @@
+ppo_checkpoints/
+*.zip
+!ppo_best/best_model.zip
+tensorboard_logs/PPO_*/

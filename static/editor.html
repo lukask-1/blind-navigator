@@ -1,0 +1,611 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <title>Robot Sim — Welt-Editor</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      background: #111;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      font-family: monospace;
+      color: #ccc;
+      padding: 16px;
+      gap: 12px;
+    }
+
+    h1 { font-size: 14px; letter-spacing: 0.1em; color: #888; }
+
+    #toolbar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      background: #1e1e1e;
+      border: 1px solid #333;
+      border-radius: 6px;
+      padding: 8px 14px;
+      flex-wrap: wrap;
+    }
+
+    .tool-btn {
+      background: #2a2a2a;
+      border: 1px solid #444;
+      color: #bbb;
+      font-family: monospace;
+      font-size: 12px;
+      padding: 5px 12px;
+      border-radius: 4px;
+      cursor: pointer;
+      transition: background 0.1s, border-color 0.1s;
+    }
+    .tool-btn:hover { background: #333; border-color: #666; }
+    .tool-btn.active { background: #1a3a5c; border-color: #4a9eff; color: #fff; }
+    .tool-btn.danger  { border-color: #8b0000; color: #ff6b6b; }
+    .tool-btn.danger:hover  { background: #3a1010; }
+    .tool-btn.action  { border-color: #2a6a2a; color: #6bff6b; }
+    .tool-btn.action:hover  { background: #103a10; }
+    .tool-btn:disabled { opacity: 0.4; cursor: default; }
+
+    .separator { width: 1px; height: 24px; background: #333; }
+
+    label.color-label {
+      font-size: 11px; color: #777;
+      display: flex; align-items: center; gap: 6px;
+    }
+    #colorPicker { width: 32px; height: 24px; border: none; border-radius: 3px; cursor: pointer; padding: 0; }
+
+    #angleDisplay { font-size: 11px; color: #aaa; min-width: 60px; }
+    #statusBar    { font-size: 11px; color: #555; min-width: 180px; }
+
+    #canvasWrap { position: relative; border: 1px solid #333; }
+    #canvas { display: block; }
+
+    #toast {
+      position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
+      background: #1a3a1a; border: 1px solid #4a9a4a; color: #8aff8a;
+      font-size: 12px; padding: 8px 20px; border-radius: 4px;
+      opacity: 0; transition: opacity 0.3s; pointer-events: none;
+    }
+    #toast.error { background: #3a1a1a; border-color: #9a4a4a; color: #ff8a8a; }
+    #toast.show  { opacity: 1; }
+
+    #hint { font-size: 11px; color: #444; text-align: center; }
+  </style>
+</head>
+<body>
+  <h1>WELT-EDITOR</h1>
+
+  <div id="toolbar">
+    <button class="tool-btn active" id="btnDraw"   title="D">&#9998; Zeichnen</button>
+    <button class="tool-btn"        id="btnSelect" title="S">&#9654; Auswählen</button>
+
+    <div class="separator"></div>
+
+    <label class="color-label">
+      Farbe <input type="color" id="colorPicker" value="#b22222">
+    </label>
+
+    <div class="separator"></div>
+
+    <span id="angleDisplay">—</span>
+
+    <div class="separator"></div>
+
+    <button class="tool-btn danger" id="btnDelete">&#128465; Löschen</button>
+    <button class="tool-btn danger" id="btnClear" >&#10006; Alle löschen</button>
+
+    <div class="separator"></div>
+
+    <button class="tool-btn action" id="btnSave">&#128190; Speichern &amp; Anwenden</button>
+    <a href="/" style="text-decoration:none">
+      <button class="tool-btn">&#8594; Simulation</button>
+    </a>
+
+    <div id="statusBar">Bereit</div>
+  </div>
+
+  <div id="canvasWrap">
+    <canvas id="canvas" width="900" height="700"></canvas>
+  </div>
+
+  <div id="hint">
+    [D] Zeichnen: Klick+Ziehen &nbsp;|&nbsp;
+    [S] Auswählen: Klick=wählen, Ziehen=verschieben, Ecken=Größe, &#9711; oben=drehen &nbsp;|&nbsp;
+    [Entf] Löschen &nbsp;|&nbsp; Spawn-Marker immer ziehbar
+  </div>
+
+  <div id="toast"></div>
+
+  <script>
+    // ── Constants ──────────────────────────────────────────────────────────
+    const WORLD_W   = 900;
+    const WORLD_H   = 700;
+    const WALL      = 20;
+    const HANDLE_R  = 6;
+    const ROT_DIST  = 32;   // px from box edge to rotation handle
+    const MIN_SIZE  = 12;
+
+    // ── State ──────────────────────────────────────────────────────────────
+    // Each obstacle: { cx, cy, w, h, angle (rad), color:[r,g,b] }
+    let obstacles = [];
+    let spawn     = { x: 300, y: 350 };   // robot start position
+    let mode      = 'draw';   // 'draw' | 'select'
+    let selected  = -1;
+    let drag      = null;
+    // drag variants:
+    //   { type:'draw',       startX, startY }
+    //   { type:'move',       ox, oy, mx, my }
+    //   { type:'resize',     oppositeX, oppositeY, angle }
+    //   { type:'rotate' }
+    //   { type:'spawnMove',  ox, oy, mx, my }
+
+    const SPAWN_R = 18;   // hit radius of spawn marker
+
+    // ── DOM ────────────────────────────────────────────────────────────────
+    const canvas       = document.getElementById('canvas');
+    const ctx          = canvas.getContext('2d');
+    const btnDraw      = document.getElementById('btnDraw');
+    const btnSelect    = document.getElementById('btnSelect');
+    const btnDelete    = document.getElementById('btnDelete');
+    const btnClear     = document.getElementById('btnClear');
+    const btnSave      = document.getElementById('btnSave');
+    const colorPick    = document.getElementById('colorPicker');
+    const angleDisplay = document.getElementById('angleDisplay');
+    const statusBar    = document.getElementById('statusBar');
+
+    // ── Mode ───────────────────────────────────────────────────────────────
+    function setMode(m) {
+      mode = m; selected = -1; drag = null;
+      btnDraw.classList.toggle('active',   m === 'draw');
+      btnSelect.classList.toggle('active', m === 'select');
+      canvas.style.cursor = m === 'draw' ? 'crosshair' : 'default';
+      updateAngleDisplay();
+      render();
+    }
+
+    btnDraw.addEventListener('click',   () => setMode('draw'));
+    btnSelect.addEventListener('click', () => setMode('select'));
+
+    btnDelete.addEventListener('click', () => {
+      if (selected >= 0) { obstacles.splice(selected, 1); selected = -1; render(); }
+    });
+    btnClear.addEventListener('click', () => {
+      if (confirm('Alle Hindernisse löschen?')) { obstacles = []; selected = -1; render(); }
+    });
+    btnSave.addEventListener('click', save);
+
+    // ── Keyboard ───────────────────────────────────────────────────────────
+    document.addEventListener('keydown', e => {
+      if (e.target.tagName === 'INPUT') return;
+      if (e.key === 'd' || e.key === 'D') setMode('draw');
+      if (e.key === 's' || e.key === 'S') setMode('select');
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selected >= 0) {
+        obstacles.splice(selected, 1); selected = -1; render();
+      }
+    });
+
+    // ── Color picker ───────────────────────────────────────────────────────
+    colorPick.addEventListener('input', () => {
+      if (selected >= 0) { obstacles[selected].color = hexToRgb(colorPick.value); render(); }
+    });
+
+    // ── Helpers ────────────────────────────────────────────────────────────
+    function hexToRgb(hex) {
+      const n = parseInt(hex.replace('#',''), 16);
+      return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+    }
+    function rgbToHex([r, g, b]) {
+      return '#' + [r, g, b].map(v => v.toString(16).padStart(2,'0')).join('');
+    }
+    function evXY(e) {
+      const rect = canvas.getBoundingClientRect();
+      return [(e.clientX - rect.left) * (canvas.width / rect.width),
+              (e.clientY - rect.top)  * (canvas.height / rect.height)];
+    }
+    function dist2(ax, ay, bx, by) {
+      return Math.hypot(ax - bx, ay - by);
+    }
+    function updateAngleDisplay() {
+      if (selected >= 0) {
+        const deg = Math.round(obstacles[selected].angle * 180 / Math.PI);
+        angleDisplay.textContent = `${deg >= 0 ? '+' : ''}${deg}°`;
+      } else {
+        angleDisplay.textContent = '—';
+      }
+    }
+
+    // ── Geometry ───────────────────────────────────────────────────────────
+    function localToWorld(o, lx, ly) {
+      const c = Math.cos(o.angle), s = Math.sin(o.angle);
+      return [o.cx + c*lx - s*ly, o.cy + s*lx + c*ly];
+    }
+    function worldToLocal(o, wx, wy) {
+      const c = Math.cos(o.angle), s = Math.sin(o.angle);
+      const dx = wx - o.cx, dy = wy - o.cy;
+      return [c*dx + s*dy, -s*dx + c*dy];
+    }
+    function getCorners(o) {
+      const hw = o.w/2, hh = o.h/2;
+      return [[-hw,-hh],[hw,-hh],[hw,hh],[-hw,hh]].map(([lx,ly]) => localToWorld(o, lx, ly));
+    }
+    function getRotHandle(o) {
+      // Handle is above the box: local (0, -hh - ROT_DIST)
+      return localToWorld(o, 0, -o.h/2 - ROT_DIST);
+    }
+    function pointInObs(px, py, o) {
+      const [lx, ly] = worldToLocal(o, px, py);
+      return Math.abs(lx) <= o.w/2 && Math.abs(ly) <= o.h/2;
+    }
+
+    // ── Hit detection ──────────────────────────────────────────────────────
+    // Returns corner index 0-3 near a resize handle, else -1
+    function hitCorner(px, py) {
+      if (selected < 0) return -1;
+      const corners = getCorners(obstacles[selected]);
+      for (let i = 0; i < 4; i++) {
+        if (dist2(px, py, ...corners[i]) <= HANDLE_R + 3) return i;
+      }
+      return -1;
+    }
+    function hitRotHandle(px, py) {
+      if (selected < 0) return false;
+      const [hx, hy] = getRotHandle(obstacles[selected]);
+      return dist2(px, py, hx, hy) <= HANDLE_R + 3;
+    }
+    function hitObstacle(px, py) {
+      for (let i = obstacles.length - 1; i >= 0; i--) {
+        if (pointInObs(px, py, obstacles[i])) return i;
+      }
+      return -1;
+    }
+
+    // ── Spawn hit ──────────────────────────────────────────────────────────
+    function hitSpawn(px, py) {
+      return dist2(px, py, spawn.x, spawn.y) <= SPAWN_R + 3;
+    }
+
+    // ── Cursor helper ──────────────────────────────────────────────────────
+    function updateCursor(px, py) {
+      if (hitSpawn(px, py)) { canvas.style.cursor = 'move'; return; }
+      if (mode === 'draw') { canvas.style.cursor = 'crosshair'; return; }
+      if (hitRotHandle(px, py)) { canvas.style.cursor = 'grab'; return; }
+      const c = hitCorner(px, py);
+      if (c >= 0) {
+        canvas.style.cursor = (c === 0 || c === 2) ? 'nwse-resize' : 'nesw-resize';
+        return;
+      }
+      if (selected >= 0 && pointInObs(px, py, obstacles[selected])) {
+        canvas.style.cursor = 'move'; return;
+      }
+      if (hitObstacle(px, py) >= 0) { canvas.style.cursor = 'pointer'; return; }
+      canvas.style.cursor = 'default';
+    }
+
+    // ── Mouse ──────────────────────────────────────────────────────────────
+    canvas.addEventListener('mousedown', e => {
+      const [px, py] = evXY(e);
+
+      // Spawn marker — always draggable regardless of mode
+      if (hitSpawn(px, py)) {
+        drag = { type: 'spawnMove', ox: spawn.x, oy: spawn.y, mx: px, my: py };
+        return;
+      }
+
+      if (mode === 'draw') {
+        drag = { type: 'draw', startX: px, startY: py };
+        return;
+      }
+
+      // Rotation handle (check before corners since it's further out)
+      if (hitRotHandle(px, py)) {
+        drag = { type: 'rotate' };
+        return;
+      }
+
+      // Resize corner
+      const corner = hitCorner(px, py);
+      if (corner >= 0) {
+        const opp = getCorners(obstacles[selected])[(corner + 2) % 4];
+        drag = { type: 'resize', oppositeX: opp[0], oppositeY: opp[1],
+                 angle: obstacles[selected].angle };
+        return;
+      }
+
+      // Select / move
+      const idx = hitObstacle(px, py);
+      if (idx >= 0) {
+        selected = idx;
+        const o = obstacles[idx];
+        drag = { type: 'move', ox: o.cx, oy: o.cy, mx: px, my: py };
+        colorPick.value = rgbToHex(o.color);
+        updateAngleDisplay();
+      } else {
+        selected = -1;
+        updateAngleDisplay();
+      }
+      render();
+    });
+
+    canvas.addEventListener('mousemove', e => {
+      const [px, py] = evXY(e);
+      updateCursor(px, py);
+
+      if (!drag) return;
+
+      if (drag.type === 'spawnMove') {
+        spawn.x = drag.ox + (px - drag.mx);
+        spawn.y = drag.oy + (py - drag.my);
+        render(); return;
+      }
+
+      if (drag.type === 'draw') {
+        render(px, py);
+        return;
+      }
+
+      const o = obstacles[selected];
+
+      if (drag.type === 'move') {
+        o.cx = drag.ox + (px - drag.mx);
+        o.cy = drag.oy + (py - drag.my);
+        render(); return;
+      }
+
+      if (drag.type === 'rotate') {
+        // angle so that "up" (local -y) points toward mouse
+        o.angle = Math.atan2(px - o.cx, -(py - o.cy));
+        // ^ atan2(sin, cos) where sin = dx/r, cos = -dy/r for "up"
+        updateAngleDisplay();
+        render(); return;
+      }
+
+      if (drag.type === 'resize') {
+        const { oppositeX: ox, oppositeY: oy, angle } = drag;
+        const newCx = (px + ox) / 2;
+        const newCy = (py + oy) / 2;
+        const cos = Math.cos(-angle), sin = Math.sin(-angle);
+        const dx = px - newCx, dy = py - newCy;
+        const lx = cos*dx - sin*dy;
+        const ly = sin*dx + cos*dy;
+        o.cx = newCx; o.cy = newCy;
+        o.w  = Math.max(MIN_SIZE, 2 * Math.abs(lx));
+        o.h  = Math.max(MIN_SIZE, 2 * Math.abs(ly));
+        render(); return;
+      }
+    });
+
+    canvas.addEventListener('mouseup', e => {
+      if (!drag) return;
+      const [px, py] = evXY(e);
+
+      if (drag.type === 'draw') {
+        const x0 = Math.min(drag.startX, px), y0 = Math.min(drag.startY, py);
+        const bw = Math.abs(px - drag.startX), bh = Math.abs(py - drag.startY);
+        if (bw >= MIN_SIZE && bh >= MIN_SIZE) {
+          obstacles.push({
+            cx: x0 + bw/2, cy: y0 + bh/2,
+            w: bw, h: bh,
+            angle: 0,
+            color: hexToRgb(colorPick.value),
+          });
+        }
+      }
+      drag = null;
+      render();
+    });
+
+    canvas.addEventListener('mouseleave', () => {
+      if (drag?.type === 'draw') { drag = null; render(); }
+    });
+
+    // ── Spawn marker ───────────────────────────────────────────────────────
+    function drawSpawnMarker() {
+      const { x, y } = spawn;
+
+      ctx.save();
+      ctx.translate(x, y);
+
+      // Outer glow ring
+      ctx.beginPath();
+      ctx.arc(0, 0, SPAWN_R + 4, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(0, 230, 120, 0.25)';
+      ctx.lineWidth = 6;
+      ctx.stroke();
+
+      // Body circle
+      ctx.beginPath();
+      ctx.arc(0, 0, SPAWN_R, 0, Math.PI * 2);
+      ctx.fillStyle   = 'rgba(0, 200, 100, 0.85)';
+      ctx.strokeStyle = '#00ff88';
+      ctx.lineWidth   = 2;
+      ctx.fill();
+      ctx.stroke();
+
+      // Direction arrow (pointing right = angle 0)
+      ctx.beginPath();
+      ctx.moveTo(-6, -5); ctx.lineTo(8, 0); ctx.lineTo(-6, 5);
+      ctx.closePath();
+      ctx.fillStyle = '#fff';
+      ctx.fill();
+
+      ctx.restore();
+
+      // "SPAWN" label below
+      ctx.font = '10px monospace';
+      ctx.fillStyle = '#00cc77';
+      const tw = ctx.measureText('SPAWN').width;
+      ctx.fillText('SPAWN', x - tw / 2, y + SPAWN_R + 13);
+    }
+
+    // ── Rendering ──────────────────────────────────────────────────────────
+    function render(liveX, liveY) {
+      ctx.clearRect(0, 0, WORLD_W, WORLD_H);
+
+      // Background
+      ctx.fillStyle = '#1e1e1e';
+      ctx.fillRect(0, 0, WORLD_W, WORLD_H);
+
+      // Obstacles
+      for (let i = 0; i < obstacles.length; i++) {
+        const o = obstacles[i];
+        const [r, g, b] = o.color;
+        const isSel = (i === selected);
+
+        ctx.save();
+        ctx.translate(o.cx, o.cy);
+        ctx.rotate(o.angle);
+
+        ctx.fillStyle   = `rgb(${r},${g},${b})`;
+        ctx.strokeStyle = isSel ? '#ffffff' : 'transparent';
+        ctx.lineWidth   = 2;
+        ctx.fillRect(-o.w/2, -o.h/2, o.w, o.h);
+        if (isSel) ctx.strokeRect(-o.w/2, -o.h/2, o.w, o.h);
+
+        // Dimension label (in local frame, above top-left corner)
+        if (isSel) {
+          const label = `${Math.round(o.w)} × ${Math.round(o.h)}`;
+          ctx.font = '11px monospace';
+          const tw = ctx.measureText(label).width;
+          ctx.fillStyle = 'rgba(0,0,0,0.6)';
+          ctx.fillRect(-o.w/2, -o.h/2 - 17, tw + 6, 14);
+          ctx.fillStyle = '#eee';
+          ctx.fillText(label, -o.w/2 + 3, -o.h/2 - 6);
+        }
+
+        ctx.restore();
+      }
+
+      // Selection overlay: corner handles + rotation handle
+      if (selected >= 0) {
+        const o = obstacles[selected];
+        const corners = getCorners(o);
+
+        // Line from top-center to rotation handle
+        const topCenter = localToWorld(o, 0, -o.h/2);
+        const [rhx, rhy] = getRotHandle(o);
+        ctx.beginPath();
+        ctx.moveTo(topCenter[0], topCenter[1]);
+        ctx.lineTo(rhx, rhy);
+        ctx.strokeStyle = 'rgba(255,255,255,0.4)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        // Rotation handle circle
+        ctx.beginPath();
+        ctx.arc(rhx, rhy, HANDLE_R, 0, Math.PI * 2);
+        ctx.fillStyle   = '#4af';
+        ctx.strokeStyle = '#1e1e1e';
+        ctx.lineWidth   = 1;
+        ctx.fill(); ctx.stroke();
+
+        // Corner resize handles
+        ctx.fillStyle   = '#fff';
+        ctx.strokeStyle = '#1e1e1e';
+        ctx.lineWidth   = 1;
+        for (const [cx, cy] of corners) {
+          ctx.beginPath();
+          ctx.arc(cx, cy, HANDLE_R, 0, Math.PI * 2);
+          ctx.fill(); ctx.stroke();
+        }
+      }
+
+      // Draw preview
+      if (drag?.type === 'draw' && liveX !== undefined) {
+        const x0 = Math.min(drag.startX, liveX), y0 = Math.min(drag.startY, liveY);
+        const bw = Math.abs(liveX - drag.startX), bh = Math.abs(liveY - drag.startY);
+        const [r, g, b] = hexToRgb(colorPick.value);
+        ctx.fillStyle   = `rgba(${r},${g},${b},0.35)`;
+        ctx.strokeStyle = `rgb(${r},${g},${b})`;
+        ctx.lineWidth   = 1;
+        ctx.fillRect(x0, y0, bw, bh);
+        ctx.strokeRect(x0, y0, bw, bh);
+        if (bw > 30 && bh > 16) {
+          ctx.font = '11px monospace';
+          ctx.fillStyle = '#fff';
+          ctx.fillText(`${Math.round(bw)}×${Math.round(bh)}`, x0 + 4, y0 + 13);
+        }
+      }
+
+      // Spawn marker
+      drawSpawnMarker();
+
+      // Walls
+      ctx.strokeStyle = '#505050';
+      ctx.lineWidth   = WALL;
+      ctx.strokeRect(WALL/2, WALL/2, WORLD_W - WALL, WORLD_H - WALL);
+
+      statusBar.textContent = `Hindernisse: ${obstacles.length}` +
+        (selected >= 0 ? `  |  #${selected}  ${Math.round(obstacles[selected].angle * 180 / Math.PI)}°` : '');
+    }
+
+    // ── Save ───────────────────────────────────────────────────────────────
+    async function save() {
+      btnSave.disabled = true;
+      try {
+        const obstaclePayload = obstacles.map(o => ({
+          cx: Math.round(o.cx * 10) / 10,
+          cy: Math.round(o.cy * 10) / 10,
+          w:  Math.round(o.w),
+          h:  Math.round(o.h),
+          angle: Math.round(o.angle * 10000) / 10000,
+          color: o.color,
+        }));
+        const spawnPayload = {
+          x: Math.round(spawn.x * 10) / 10,
+          y: Math.round(spawn.y * 10) / 10,
+        };
+
+        const [r1, r2] = await Promise.all([
+          fetch('/api/obstacles', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(obstaclePayload),
+          }),
+          fetch('/api/spawn', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(spawnPayload),
+          }),
+        ]);
+        if (!r1.ok) throw new Error(`Hindernisse: HTTP ${r1.status}`);
+        if (!r2.ok) throw new Error(`Spawn: HTTP ${r2.status}`);
+        showToast(`Gespeichert — ${obstacles.length} Hindernisse + Spawn übernommen`);
+      } catch (err) {
+        showToast('Fehler: ' + err.message, true);
+      } finally {
+        btnSave.disabled = false;
+      }
+    }
+
+    // ── Toast ──────────────────────────────────────────────────────────────
+    const toast = document.getElementById('toast');
+    let toastTimer;
+    function showToast(msg, error = false) {
+      toast.textContent = msg;
+      toast.className   = error ? 'error show' : 'show';
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toast.classList.remove('show'), 3000);
+    }
+
+    // ── Boot ───────────────────────────────────────────────────────────────
+    async function loadAll() {
+      try {
+        const [r1, r2] = await Promise.all([
+          fetch('/api/obstacles'),
+          fetch('/api/spawn'),
+        ]);
+        obstacles = await r1.json();
+        spawn     = await r2.json();
+        render();
+      } catch (err) {
+        showToast('Laden fehlgeschlagen: ' + err.message, true);
+      }
+    }
+
+    loadAll();
+  </script>
+</body>
+</html>
